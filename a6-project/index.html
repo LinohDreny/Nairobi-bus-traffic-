@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>COM 316 A6 - Nairobi Smart Intersection Corridor (Neuro-Symbolic AI)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="lib/aframe.min.js"></script>
+<script type="module" src="main.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1020; font-family: system-ui, Segoe UI, sans-serif; }
+  #hud { position: fixed; left: 10px; top: 10px; width: 330px; max-height: calc(100vh - 20px); overflow: auto; z-index: 10;
+         background: rgba(8,12,24,.86); color: #e2e8f0; font-size: 13px; border-radius: 10px; padding: 10px 12px; border: 1px solid #1e3a8a; }
+  #hud h1 { font-size: 15px; margin: 0 0 4px; color: #93c5fd; }
+  #hud .small { color: #94a3b8; font-size: 11px; }
+  #hud .row { margin: 6px 0; display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+  #hud button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 5px 8px; cursor: pointer; font-size: 12px; }
+  #hud button:hover { background: #334155; }
+  #hud button.on { background: #2563eb; border-color: #60a5fa; }
+  #hud button.amb { background: #7f1d1d; border-color: #ef4444; }
+  #hud input, #hud select { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px; font-size: 12px; }
+  #hud input[type=number] { width: 58px; } #hud input[type=range] { width: 130px; }
+  #hud details { margin-top: 8px; border-top: 1px solid #1e293b; padding-top: 6px; }
+  #hud summary { cursor: pointer; color: #fbbf24; font-weight: 600; }
+  #banner { display: none; position: fixed; inset: 0; z-index: 50; background: #0b1020; color: #fff; padding: 60px; font-size: 18px; line-height: 1.6; }
+  #banner code { background: #1e293b; padding: 2px 8px; border-radius: 4px; color: #86efac; }
+</style>
+</head>
+<body>
+<div id="banner">
+  <h2>Run this page from a local web server</h2>
+  Browsers block Web Workers and <code>fetch()</code> on <code>file://</code> pages. Pick one:<br><br>
+  1) VS Code: install the <b>Live Server</b> extension, right-click <code>index.html</code> &rarr; <i>Open with Live Server</i><br>
+  2) Terminal in this folder: <code>python -m http.server 8000</code> then open <code>http://localhost:8000</code><br>
+  3) Terminal in this folder: <code>npx serve .</code>
+</div>
+
+<div id="hud">
+  <h1>A6 &middot; Nairobi Smart Corridor</h1>
+  <div class="small">Neuro-symbolic: Q-learning proposes, rules + FOPL constraints decide. Sim runs in: <b id="worker">...</b></div>
+  <div id="status" style="margin:6px 0;color:#fde68a">starting...</div>
+  <div class="row"><b>Controller:</b>
+    <button data-mode="hybrid">Hybrid (RL+KB)</button><button data-mode="rl">RL only</button><button data-mode="fixed">Fixed timer</button></div>
+  <div class="row">
+    <button id="spawnE" class="amb">&#128657; Ambulance &rarr; (E)</button><button id="spawnW" class="amb">&#128657; &larr; (Q)</button></div>
+  <div class="row"><button id="pause">Pause</button><button id="step">Step</button><button id="reset">Reset</button>
+    Speed <select id="speed"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option><option value="8">8x</option></select></div>
+  <div class="row">Demand <input id="demand" type="range" min="0.4" max="1.8" step="0.05" value="1"><b id="demandV">1.00</b></div>
+  <div class="row">Detector fault:
+    <label><input type="checkbox" data-fault="0">J1</label><label><input type="checkbox" data-fault="1">J2</label>
+    <label><input type="checkbox" data-fault="2">J3</label><label><input type="checkbox" data-fault="3">J4</label></div>
+  <div class="row"><b>Camera:</b>
+    <button data-view="overview">Overview</button><button data-view="board">XAI board</button><button data-view="side">Side</button>
+    <button data-view="j1">J1</button><button data-view="j2">J2</button><button data-view="j3">J3</button><button data-view="j4">J4</button></div>
+  <div class="small">Click a junction pad (or press 1-4) to choose which junction the XAI board explains. Drag = look, WASD = move, wheel = zoom. Space = pause.</div>
+  <div class="row"><b id="sel">Selected: J2</b></div>
+  <div class="small"><b>Ambulance runs</b><br><span id="ambres"></span></div>
+
+  <details><summary>Viva: live-edit a rule or constant</summary>
+    <div class="row"><select id="ruleSel" style="max-width:200px"></select></div>
+    <div class="row">priority <input id="rulePri" type="number" step="1"> CF <input id="ruleCf" type="number" step="0.05" min="-1" max="1"> <button id="applyRule">Apply</button></div>
+    <div class="row"><select id="constSel"></select> = <input id="constVal" type="number" step="any"> <button id="applyConst">Apply</button></div>
+    <div class="small" id="vivaMsg"></div>
+  </details>
+  <details><summary>Viva: retrain the RL agents</summary>
+    <div class="row">&alpha; <input id="hpA" type="number" step="0.01" value="0.1"> &gamma; <input id="hpG" type="number" step="0.05" value="0.9"></div>
+    <div class="row">episodes <input id="hpE" type="number" step="50" value="400"> switch pen. <input id="hpP" type="number" step="1" value="3"></div>
+    <div class="row">shared reward <input id="hpS" type="number" step="0.1" min="0" max="1" value="0.3"></div>
+    <div class="row"><button id="train">Retrain &amp; load</button><button id="origPolicy">Restore original</button></div>
+    <div class="small" id="trainMsg"></div>
+    <canvas id="curve" width="300" height="90" style="background:#0f172a;border-radius:6px;margin-top:6px"></canvas>
+  </details>
+</div>
+
+<a-scene background="color: #9ec5e8" renderer="antialias: true" cursor="rayOrigin: mouse" raycaster="objects: .clickable" vr-mode-ui="enabled: false">
+  <a-entity id="rig" position="0 30 52" wasd-controls="acceleration: 70">
+    <a-entity id="cam" camera look-controls="pointerLockEnabled: false"></a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>

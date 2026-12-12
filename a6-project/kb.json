@@ -1,0 +1,871 @@
+{
+ "meta": {
+  "system": "COM 316 A6 - Nairobi Smart Intersection Corridor",
+  "version": "1.0"
+ },
+ "constants": {
+  "MAX_GREEN": 60,
+  "STARVATION_QUEUE": 15,
+  "STARVATION_TIME": 25,
+  "SPILLBACK_QUEUE": 24,
+  "AMB_APPROACH_ETA": 40,
+  "EMERGENCY_MIN_TIME": 3,
+  "RL_CF_MIN": 0.3,
+  "RL_CF_SCALE": 2,
+  "GAP_OUT_WAIT": 3,
+  "ARTERIAL_DIFF": 8,
+  "RECOVERY_NS_QUEUE": 6,
+  "FLUSH_QUEUE": 8,
+  "AMB_LEAD_MARGIN": 3,
+  "AMB_LEAD_CAP": 35
+ },
+ "trackedBeliefs": [
+  "rl_controls",
+  "emergency_mode",
+  "fixed_timer_mode"
+ ],
+ "constraints": [
+  {
+   "id": "C1",
+   "fopl": "∀j ¬(Green_NS(j) ∧ Green_EW(j))",
+   "text": "Conflicting greens are never shown together."
+  },
+  {
+   "id": "C2",
+   "fopl": "∀j (Switch(j) → ClearanceTimer(j) = 0)",
+   "text": "No new phase change while all-red clearance is running."
+  },
+  {
+   "id": "C3",
+   "fopl": "∀j (AmbInBox(j) → ¬Switch(j))",
+   "text": "Never change phase with an ambulance inside the junction box."
+  },
+  {
+   "id": "C4",
+   "fopl": "∀j (Switch(j) ∧ ¬Emergency(j) → TimeInPhase(j) ≥ MIN_GREEN)",
+   "text": "Minimum green is honoured except under emergency preemption."
+  }
+ ],
+ "rules": [
+  {
+   "id": "R01",
+   "group": "default",
+   "name": "default_rl_control",
+   "priority": 10,
+   "cf": 0.8,
+   "if": [
+    {
+     "fact": "sensor_ok"
+    }
+   ],
+   "unless": [
+    {
+     "fact": "emergency_mode"
+    },
+    {
+     "fact": "amb_imminent"
+    }
+   ],
+   "then": [
+    {
+     "assert": "rl_controls"
+    }
+   ],
+   "explain": "DEFAULT: unless there is an exception, the RL agent controls this junction.",
+   "temporal": "G(sensor_ok ∧ ¬emergency → rl_controls)"
+  },
+  {
+   "id": "R02",
+   "group": "default",
+   "name": "rl_proposes_switch",
+   "priority": 30,
+   "cf": 0.8,
+   "if": [
+    {
+     "fact": "rl_controls"
+    },
+    {
+     "fact": "rl_suggests_switch",
+     "minCf": "$RL_CF_MIN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch"
+    }
+   ],
+   "explain": "RL Q-values favour switching and the RL agent is in control.",
+   "unless": []
+  },
+  {
+   "id": "R03",
+   "group": "default",
+   "name": "rl_proposes_keep",
+   "priority": 30,
+   "cf": 0.8,
+   "if": [
+    {
+     "fact": "rl_controls"
+    },
+    {
+     "fact": "rl_suggests_keep",
+     "minCf": "$RL_CF_MIN"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "keep"
+    }
+   ],
+   "explain": "RL Q-values favour keeping the current phase.",
+   "unless": []
+  },
+  {
+   "id": "R04",
+   "group": "default",
+   "name": "rl_uncertain_keep",
+   "priority": 31,
+   "cf": 0.6,
+   "if": [
+    {
+     "fact": "rl_controls"
+    },
+    {
+     "fact": "rl_uncertain"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "keep"
+    }
+   ],
+   "explain": "RL Q-value gap is too small (low confidence), so avoid thrashing and keep the phase.",
+   "unless": []
+  },
+  {
+   "id": "R05",
+   "group": "safety",
+   "name": "all_red_clearance_hold",
+   "priority": 100,
+   "cf": 1.0,
+   "if": [
+    {
+     "num": "clearance",
+     "op": ">",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "hold"
+    }
+   ],
+   "explain": "All-red clearance in progress: no phase change allowed.",
+   "temporal": "G(switch(j) → X[≤ALL_RED] allred(j) U green(j'))",
+   "unless": []
+  },
+  {
+   "id": "R06",
+   "group": "safety",
+   "name": "min_green_hold",
+   "priority": 40,
+   "cf": 1.0,
+   "if": [
+    {
+     "num": "timeInPhase",
+     "op": "<",
+     "value": "$MIN_GREEN"
+    }
+   ],
+   "unless": [
+    {
+     "fact": "min_green_waived"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "hold"
+    }
+   ],
+   "explain": "Minimum green not yet served (exception: waived for emergency preemption).",
+   "temporal": "G(green(j) → green(j) U[≥MIN_GREEN] ¬green(j))"
+  },
+  {
+   "id": "R07",
+   "group": "safety",
+   "name": "gap_out",
+   "priority": 35,
+   "cf": 0.7,
+   "if": [
+    {
+     "num": "curQueue",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "otherQueue",
+     "op": ">=",
+     "value": "$GAP_OUT_WAIT"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MIN_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch"
+    }
+   ],
+   "explain": "Green approach is empty while the cross street has vehicles waiting: gap out.",
+   "unless": []
+  },
+  {
+   "id": "R08",
+   "group": "safety",
+   "name": "max_green_bound",
+   "priority": 50,
+   "cf": 0.9,
+   "if": [
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MAX_GREEN"
+    },
+    {
+     "num": "otherQueue",
+     "op": ">=",
+     "value": 1
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch"
+    }
+   ],
+   "explain": "Bounded waiting: the cross street has waited too long.",
+   "temporal": "G(waiting(j) → F[≤MAX_GREEN] green(j))",
+   "unless": []
+  },
+  {
+   "id": "R09",
+   "group": "safety",
+   "name": "starvation_relief",
+   "priority": 45,
+   "cf": 0.8,
+   "if": [
+    {
+     "num": "otherQueue",
+     "op": ">=",
+     "value": "$STARVATION_QUEUE"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$STARVATION_TIME"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch"
+    }
+   ],
+   "explain": "A long queue is starving on the red approach.",
+   "unless": []
+  },
+  {
+   "id": "R10",
+   "group": "safety",
+   "name": "spillback_guard",
+   "priority": 42,
+   "cf": 0.6,
+   "if": [
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 1
+    },
+    {
+     "num": "downstreamEwQueue",
+     "op": ">=",
+     "value": "$SPILLBACK_QUEUE"
+    },
+    {
+     "num": "nsQueue",
+     "op": ">=",
+     "value": 2
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MIN_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "unless": [
+    {
+     "fact": "sensor_fault"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 0
+    }
+   ],
+   "explain": "Downstream arterial block is nearly full: stop feeding it and serve the side street."
+  },
+  {
+   "id": "R11",
+   "group": "safety",
+   "name": "arterial_priority",
+   "priority": 36,
+   "cf": 0.6,
+   "if": [
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "ewMinusNs",
+     "op": ">=",
+     "value": "$ARTERIAL_DIFF"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MIN_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 1
+    }
+   ],
+   "explain": "Heavy matatu/arterial queue while the side street is light: give the arterial green.",
+   "unless": []
+  },
+  {
+   "id": "R12",
+   "group": "safety",
+   "name": "idle_rest_on_arterial",
+   "priority": 33,
+   "cf": 0.5,
+   "if": [
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "nsQueue",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "ewQueue",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MIN_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 1
+    }
+   ],
+   "explain": "Nothing waiting anywhere: rest on the arterial (EW) green.",
+   "unless": []
+  },
+  {
+   "id": "R13",
+   "group": "emergency",
+   "name": "amb_approaching",
+   "priority": 80,
+   "cf": 0.95,
+   "if": [
+    {
+     "fact": "amb_detected"
+    },
+    {
+     "num": "ambEta",
+     "op": "<=",
+     "value": "$AMB_APPROACH_ETA"
+    }
+   ],
+   "then": [
+    {
+     "assert": "amb_approaching"
+    }
+   ],
+   "explain": "Ambulance detected within the approach horizon.",
+   "unless": []
+  },
+  {
+   "id": "R14",
+   "group": "emergency",
+   "name": "amb_imminent",
+   "priority": 80,
+   "cf": 0.95,
+   "if": [
+    {
+     "fact": "amb_approaching"
+    },
+    {
+     "num": "ambEta",
+     "op": "<=",
+     "ref": "ambLead"
+    }
+   ],
+   "then": [
+    {
+     "assert": "amb_imminent"
+    }
+   ],
+   "explain": "ETA is below the lead time needed to flush the queue and clear all-red: preempt now.",
+   "temporal": "amb_eta(j) ≤ ALL_RED + queue/DISCHARGE + margin → preempt(j)",
+   "unless": []
+  },
+  {
+   "id": "R15",
+   "group": "emergency",
+   "name": "amb_in_box",
+   "priority": 80,
+   "cf": 1.0,
+   "if": [
+    {
+     "num": "ambInBox",
+     "op": "==",
+     "value": 1
+    }
+   ],
+   "then": [
+    {
+     "assert": "amb_in_box"
+    }
+   ],
+   "explain": "Ambulance is crossing the junction box right now.",
+   "unless": []
+  },
+  {
+   "id": "R16",
+   "group": "emergency",
+   "name": "queue_block_risk",
+   "priority": 78,
+   "cf": 0.7,
+   "if": [
+    {
+     "fact": "amb_approaching"
+    },
+    {
+     "num": "ambQueueAhead",
+     "op": ">=",
+     "value": "$FLUSH_QUEUE"
+    }
+   ],
+   "then": [
+    {
+     "assert": "queue_block_risk"
+    }
+   ],
+   "explain": "Long queue in the ambulance's lane: it will be blocked unless the queue is flushed early.",
+   "unless": []
+  },
+  {
+   "id": "R17",
+   "group": "emergency",
+   "name": "enter_emergency_mode",
+   "priority": 92,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "amb_imminent"
+    }
+   ],
+   "then": [
+    {
+     "assert": "emergency_mode",
+     "persist": true
+    },
+    {
+     "retract": "rl_controls"
+    }
+   ],
+   "explain": "NON-MONOTONIC: retract the default belief 'RL controls the lights' and enter emergency mode (persists until the ambulance has passed).",
+   "unless": []
+  },
+  {
+   "id": "R18",
+   "group": "emergency",
+   "name": "waive_min_green",
+   "priority": 91,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "amb_imminent"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$EMERGENCY_MIN_TIME"
+    },
+    {
+     "num": "timeInPhase",
+     "op": "<",
+     "value": "$MIN_GREEN"
+    }
+   ],
+   "then": [
+    {
+     "assert": "min_green_waived"
+    }
+   ],
+   "explain": "EXCEPTION to the min-green rule: emergency preemption may truncate the side-street green after a short safe minimum.",
+   "unless": []
+  },
+  {
+   "id": "R19",
+   "group": "emergency",
+   "name": "preempt_switch_to_ew",
+   "priority": 90,
+   "cf": 0.95,
+   "if": [
+    {
+     "fact": "amb_imminent"
+    },
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$EMERGENCY_MIN_TIME"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 1
+    }
+   ],
+   "explain": "GREEN WAVE: give the ambulance's arterial the green before it arrives.",
+   "unless": []
+  },
+  {
+   "id": "R20",
+   "group": "emergency",
+   "name": "preempt_hold_ew",
+   "priority": 90,
+   "cf": 0.95,
+   "if": [
+    {
+     "fact": "amb_imminent"
+    },
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 1
+    }
+   ],
+   "then": [
+    {
+     "cmd": "hold"
+    }
+   ],
+   "explain": "Arterial already green: hold it until the ambulance has cleared.",
+   "unless": []
+  },
+  {
+   "id": "R21",
+   "group": "emergency",
+   "name": "early_queue_flush",
+   "priority": 84,
+   "cf": 0.7,
+   "if": [
+    {
+     "fact": "queue_block_risk"
+    },
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 0
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$MIN_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 1
+    }
+   ],
+   "explain": "Start the arterial green early so the queue ahead of the ambulance is gone when it arrives.",
+   "unless": []
+  },
+  {
+   "id": "R22",
+   "group": "emergency",
+   "name": "amb_in_box_hold",
+   "priority": 96,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "amb_in_box"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "hold"
+    }
+   ],
+   "explain": "NEVER change phase while an ambulance is inside the junction box.",
+   "temporal": "G(amb_in_box(j) → ¬switch(j))",
+   "unless": []
+  },
+  {
+   "id": "R23",
+   "group": "emergency",
+   "name": "post_preempt_recovery",
+   "priority": 55,
+   "cf": 0.8,
+   "if": [
+    {
+     "fact": "amb_passed"
+    },
+    {
+     "fact": "amb_approaching",
+     "not": true
+    },
+    {
+     "num": "phase",
+     "op": "==",
+     "value": 1
+    },
+    {
+     "num": "nsQueue",
+     "op": ">=",
+     "value": "$RECOVERY_NS_QUEUE"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": 5
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch_to",
+     "phase": 0
+    }
+   ],
+   "explain": "Ambulance has passed: pay back the side street that was held during preemption.",
+   "unless": []
+  },
+  {
+   "id": "R24",
+   "group": "emergency",
+   "name": "restore_default_after_pass",
+   "priority": 56,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "amb_passed"
+    },
+    {
+     "fact": "amb_imminent",
+     "not": true
+    }
+   ],
+   "then": [
+    {
+     "retract": "emergency_mode"
+    }
+   ],
+   "explain": "BELIEF REVISION: ambulance has passed, so retract emergency mode; the default 'RL controls' becomes valid again.",
+   "unless": []
+  },
+  {
+   "id": "R25",
+   "group": "emergency",
+   "name": "emergency_mode_timeout",
+   "priority": 57,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "emergency_mode"
+    },
+    {
+     "fact": "amb_detected",
+     "not": true
+    },
+    {
+     "fact": "amb_passed",
+     "not": true
+    }
+   ],
+   "then": [
+    {
+     "retract": "emergency_mode"
+    }
+   ],
+   "explain": "Safety net: emergency mode with no ambulance in sight (cancelled/lost): retract it.",
+   "unless": []
+  },
+  {
+   "id": "R26",
+   "group": "fallback",
+   "name": "sensor_fault_fixed_timer",
+   "priority": 70,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "sensor_fault"
+    }
+   ],
+   "then": [
+    {
+     "assert": "fixed_timer_mode"
+    },
+    {
+     "retract": "rl_controls"
+    }
+   ],
+   "explain": "NON-MONOTONIC: detectors are dead, so retract trust in RL and fall back to a fixed timer.",
+   "unless": []
+  },
+  {
+   "id": "R27",
+   "group": "fallback",
+   "name": "fixed_timer_switch",
+   "priority": 60,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "fixed_timer_mode"
+    },
+    {
+     "num": "timeInPhase",
+     "op": ">=",
+     "value": "$FIXED_GREEN"
+    },
+    {
+     "num": "clearance",
+     "op": "==",
+     "value": 0
+    }
+   ],
+   "then": [
+    {
+     "cmd": "switch"
+    }
+   ],
+   "explain": "Fixed-timer fallback: green time elapsed.",
+   "unless": []
+  },
+  {
+   "id": "R28",
+   "group": "fallback",
+   "name": "fixed_timer_hold",
+   "priority": 60,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "fixed_timer_mode"
+    },
+    {
+     "num": "timeInPhase",
+     "op": "<",
+     "value": "$FIXED_GREEN"
+    }
+   ],
+   "then": [
+    {
+     "cmd": "hold"
+    }
+   ],
+   "explain": "Fixed-timer fallback: keep the phase until its time is up.",
+   "unless": []
+  },
+  {
+   "id": "R29",
+   "group": "fallback",
+   "name": "fault_blocks_gap_out",
+   "priority": 70,
+   "cf": 1.0,
+   "if": [
+    {
+     "fact": "fixed_timer_mode"
+    }
+   ],
+   "then": [
+    {
+     "assert": "queue_data_untrusted"
+    }
+   ],
+   "explain": "While in fixed-timer mode, queue-based rules must not be trusted.",
+   "unless": []
+  }
+ ]
+}

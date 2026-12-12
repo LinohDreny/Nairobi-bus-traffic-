@@ -1,0 +1,26 @@
+import fs from 'fs';
+import { SimHost } from './sim-host.js';
+const msgs = [];
+const h = new SimHost(m => msgs.push(m));
+await h.init({ kb: JSON.parse(fs.readFileSync('kb.json')), policy: JSON.parse(fs.readFileSync('policy.json')) });
+h.handle({ type: 'demand', value: 1.0 });
+for (let i = 0; i < 120; i++) h.step();
+h.handle({ type: 'spawn', dir: 1 });
+for (let i = 0; i < 160; i++) h.step();
+const snaps = msgs.filter(m => m.type === 'snapshot');
+const last = snaps.at(-1);
+console.log('snapshots:', snaps.length, ' t=', last.t, ' avgQueue60=', last.metrics.avgQueue60.toFixed(1));
+console.log('ambulance results:', JSON.stringify(last.metrics.amb));
+const withTrace = snaps.find(s => s.traces?.some(t => t.winner?.ruleId === 'R19'));
+const tr = withTrace.traces.find(t => t.winner?.ruleId === 'R19');
+console.log('sample R19 trace WHY lines:\n  ' + tr.why.join('\n  '));
+console.log('events sample:', snaps.flatMap(s => s.events).slice(0, 8).map(e => `t=${e.t} ${e.text}`).join('\n  '));
+console.log('JSON size per snapshot ≈', JSON.stringify(last).length, 'bytes');
+for (const mode of ['rl', 'fixed']) { h.handle({ type: 'mode', mode }); for (let i = 0; i < 30; i++) h.step(); console.log(mode, 'ok, traces =', h.lastTraces); }
+h.handle({ type: 'mode', mode: 'hybrid' }); h.handle({ type: 'fault', j: 1, on: true }); for (let i = 0; i < 40; i++) h.step();
+console.log('fault J2 -> fixedTimer flag:', h.snapshot().junctions[1].fixedTimer);
+h.handle({ type: 'setRule', id: 'R19', priority: 10 }); h.handle({ type: 'setConst', name: 'MIN_GREEN', value: 12 }); h.handle({ type: 'reset' });
+console.log('after edits+reset ok, MIN_GREEN =', h.engine.K.MIN_GREEN);
+import { runTraining } from './train-core.js';
+const t0 = Date.now(); const res = runTraining({ TRAIN_EPISODES: 300, ALPHA: 0.1 });
+console.log('retrain 300 eps in', Date.now() - t0, 'ms; eval:', JSON.stringify(Object.fromEntries(Object.entries(res.eval).map(([k, v]) => [k, `${v.fixed.toFixed(1)} vs ${v.rl.toFixed(1)}`]))));
